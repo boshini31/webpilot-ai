@@ -1,21 +1,22 @@
 import { Component, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
+import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 
 @Component({
   selector: 'app-root',
+  imports: [RouterOutlet, RouterLink, RouterLinkActive],
   templateUrl: './app.html',
   styleUrl: './app.scss',
 })
 export class App {
   private http = inject(HttpClient);
 
-  title = 'WebPilot AI';
-  backendStatus = signal('Checking backend...');
+  backendOnline = signal<boolean | null>(null);
 
   constructor() {
-    this.http.get<{ status: string; service: string }>('/api/ping').subscribe({
-      next: (res) => this.backendStatus.set(`Backend says: ${res.status} (${res.service})`),
-      error: () => this.backendStatus.set('Backend is not reachable'),
+    this.http.get('/api/ping').subscribe({
+      next: () => this.backendOnline.set(true),
+      error: () => this.backendOnline.set(false),
     });
   }
 }

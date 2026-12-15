@@ -1,0 +1,28 @@
+<h1>New analysis</h1>
+<p class="subtitle">Enter a public website you own or have permission to test.</p>
+
+<section class="panel">
+  <label for="url">Website URL</label>
+  <input
+    id="url"
+    type="url"
+    placeholder="https://example.com"
+    [value]="url()"
+    (input)="url.set($any($event.target).value)"
+  />
+
+  <label class="consent">
+    <input
+      type="checkbox"
+      [checked]="authorized()"
+      (change)="authorized.set($any($event.target).checked)"
+    />
+    I confirm that I own this website or have permission to test it.
+  </label>
+
+  <button [disabled]="!canStart()" (click)="start()">Start analysis</button>
+
+  @if (message()) {
+    <div class="info">{{ message() }}</div>
+  }
+</section>

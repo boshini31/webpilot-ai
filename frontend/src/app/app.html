@@ -1,5 +1,22 @@
-<main class="page">
-  <h1>{{ title }}</h1>
-  <p>Autonomous website testing and evaluation agent</p>
-  <div class="status">{{ backendStatus() }}</div>
-</main>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">WebPilot AI</div>
+    <nav>
+      <a routerLink="/dashboard" routerLinkActive="active">Dashboard</a>
+      <a routerLink="/new-analysis" routerLinkActive="active">New analysis</a>
+    </nav>
+    <div class="backend-status">
+      @if (backendOnline() === null) {
+        <span class="dot gray"></span> Checking backend...
+      } @else if (backendOnline()) {
+        <span class="dot green"></span> Backend online
+      } @else {
+        <span class="dot red"></span> Backend offline
+      }
+    </div>
+  </aside>
+
+  <main class="content">
+    <router-outlet />
+  </main>
+</div>
