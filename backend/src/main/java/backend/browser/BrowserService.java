@@ -1,13 +1,22 @@
 package backend.browser;
-import com.microsoft.playwright.options.Proxy;
+
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
+import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,6 +30,7 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.PlaywrightException;
 import com.microsoft.playwright.Response;
+import com.microsoft.playwright.options.Proxy;
 import com.microsoft.playwright.options.ServiceWorkerPolicy;
 import com.microsoft.playwright.options.WaitUntilState;
 
@@ -33,6 +43,63 @@ public class BrowserService {
 
     private static final int MAX_LIST_SIZE = 50;
     private static final int MAX_TEXT_LENGTH = 200;
+    private static final int MAX_PAGES_LIMIT = 5;
+    private static final int MAX_QUEUE_SIZE = 50;
+    private static final Duration EXPLORE_BUDGET = Duration.ofSeconds(90);
+
+    // Links we never visit automatically (could have side effects).
+    private static final Pattern RISKY_URL = Pattern.compile(
+            "(?i)(logout|log-out|signout|sign-out|delete|remove|unsubscribe|checkout|payment|order|download)");
+    // File types we never open (downloads / non-pages).
+    private static final Pattern FILE_URL = Pattern.compile(
+            "(?i)\\.(pdf|zip|rar|7z|gz|tar|exe|msi|dmg|apk|iso|mp3|mp4|avi|mov|docx?|xlsx?|pptx?)$");
+
+    // Runs inside the page. Returns plain data only; we never execute anything we read.
+    private static final String EXTRACT_SCRIPT = """
+            () => {
+              const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim().slice(0, 150);
+              const take = (arr, n) => arr.slice(0, n);
+
+              const headings = take([...document.querySelectorAll('h1,h2,h3')]
+                .map(e => e.tagName + ': ' + clean(e.innerText))
+                .filter(h => h.length > 4), 30);
+
+              const links = take([...document.querySelectorAll('a[href]')]
+                .map(a => ({ text: clean(a.innerText || a.getAttribute('aria-label') || a.title), href: a.href }))
+                .filter(l => l.href.startsWith('http')), 100);
+
+              const forms = take([...document.querySelectorAll('form')].map(f => ({
+                action: f.action || '',
+                method: (f.method || 'get').toLowerCase(),
+                fields: take([...f.querySelectorAll('input,select,textarea')]
+                  .filter(i => i.type !== 'hidden')
+                  .map(i => (i.type || i.tagName.toLowerCase()) + ':' +
+                       clean(i.getAttribute('aria-label') || i.placeholder || i.name || '')), 20),
+                hasPassword: !!f.querySelector('input[type=password]')
+              })), 10);
+
+              const buttons = take([...document.querySelectorAll('button,[role=button],input[type=submit]')]
+                .map(b => clean(b.innerText || b.value || b.getAttribute('aria-label')))
+                .filter(Boolean), 30);
+
+              const navItems = take([...document.querySelectorAll('nav a, header a')]
+                .map(a => clean(a.innerText)).filter(Boolean), 30);
+
+              const imgs = [...document.images];
+              const metaEl = document.querySelector('meta[name=description]');
+
+              return {
+                metaDescription: clean(metaEl ? metaEl.content : ''),
+                language: document.documentElement.lang || '',
+                headings, links, forms, buttons, navItems,
+                imageCount: imgs.length,
+                imagesMissingAlt: imgs.filter(i => !i.hasAttribute('alt')).length,
+                hasSearchBox: !!document.querySelector(
+                  'input[type=search], [role=search], input[name*=search i], input[placeholder*=search i]'),
+                textSample: clean((document.body ? document.body.innerText : '').slice(0, 600))
+              };
+            }
+            """;
 
     // Resource limit: at most 2 browsers open at the same time.
     private final Semaphore slots = new Semaphore(2);
@@ -52,6 +119,8 @@ public class BrowserService {
         this.proxyServer = proxyServer;
     }
 
+    // ---------------------------------------------------------------- snapshot (Part A)
+
     public SnapshotResult snapshot(String safeUrl) {
         if (!slots.tryAcquire()) {
             return SnapshotResult.failed("The server is busy. Please try again in a moment.");
@@ -67,43 +136,17 @@ public class BrowserService {
         List<String> blocked = Collections.synchronizedList(new ArrayList<>());
         List<String> consoleErrors = Collections.synchronizedList(new ArrayList<>());
 
-        // try-with-resources: the browser is ALWAYS closed, even if something fails.
-                try (Playwright playwright = Playwright.create();
+        try (Playwright playwright = Playwright.create();
              Browser browser = openBrowser(playwright);
              BrowserContext context = browser.newContext(contextOptions())) {
 
-            // Security gate: EVERY request the page makes (page, images, scripts,
-            // redirects) passes through our validator before it leaves the browser.
-            context.route("**/*", route -> {
-                String requestUrl = route.request().url();
-                if (isHarmlessInternalScheme(requestUrl) || urlValidator.validate(requestUrl).allowed()) {
-                    route.resume();
-                } else {
-                    if (blocked.size() < MAX_LIST_SIZE) {
-                        blocked.add(requestUrl);
-                    }
-                    route.abort();
-                }
-            });
-
-            Page page = context.newPage();
-            page.setDefaultNavigationTimeout(20_000);
-            page.setDefaultTimeout(10_000);
-
-            // Console text comes from the website, so it is untrusted: we only truncate and store it.
-            page.onConsoleMessage(message -> {
-                if ("error".equals(message.type()) && consoleErrors.size() < MAX_LIST_SIZE) {
-                    consoleErrors.add(truncate(message.text()));
-                }
-            });
+            installSecurityGate(context, blocked);
+            Page page = newConfiguredPage(context, consoleErrors);
 
             Response response = page.navigate(safeUrl,
                     new Page.NavigateOptions().setWaitUntil(WaitUntilState.LOAD));
 
-            String fileName = UUID.randomUUID() + ".png";
-            Files.createDirectories(screenshotDir);
-            byte[] png = page.screenshot(new Page.ScreenshotOptions().setFullPage(false));
-            Files.write(screenshotDir.resolve(fileName), png);
+            String fileName = saveScreenshot(page);
 
             return new SnapshotResult(
                     true,
@@ -122,6 +165,173 @@ public class BrowserService {
             log.error("Could not save screenshot", e);
             return SnapshotResult.failed("The screenshot could not be saved.");
         }
+    }
+
+    // ---------------------------------------------------------------- explore (Part C)
+
+    public ExplorationResult explore(String safeUrl, int maxPages) {
+        if (!slots.tryAcquire()) {
+            return ExplorationResult.failed("The server is busy. Please try again in a moment.");
+        }
+        try {
+            return doExplore(safeUrl, Math.max(1, Math.min(maxPages, MAX_PAGES_LIMIT)));
+        } finally {
+            slots.release();
+        }
+    }
+
+    private ExplorationResult doExplore(String startUrl, int maxPages) {
+        List<String> blocked = Collections.synchronizedList(new ArrayList<>());
+        List<String> consoleErrors = Collections.synchronizedList(new ArrayList<>());
+        List<PageInfo> pages = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        Instant deadline = Instant.now().plus(EXPLORE_BUDGET);
+
+        try (Playwright playwright = Playwright.create();
+             Browser browser = openBrowser(playwright);
+             BrowserContext context = browser.newContext(contextOptions())) {
+
+            installSecurityGate(context, blocked);
+            Page page = newConfiguredPage(context, consoleErrors);
+
+            String siteHost = URI.create(startUrl).getHost();
+            Deque<String> queue = new ArrayDeque<>();
+            Set<String> seen = new HashSet<>();
+            queue.add(startUrl);
+            seen.add(normalizeKey(startUrl));
+
+            while (!queue.isEmpty() && pages.size() < maxPages && Instant.now().isBefore(deadline)) {
+                String next = queue.poll();
+                PageInfo info;
+                try {
+                    info = visit(page, next, siteHost);
+                } catch (PlaywrightException e) {
+                    log.warn("Could not open {}: {}", next, e.getMessage());
+                    skipped.add(next + " (could not be opened)");
+                    continue;
+                }
+                if (info == null) {
+                    skipped.add(next + " (redirected to another website)");
+                    continue;
+                }
+                pages.add(info);
+
+                for (LinkInfo link : info.links()) {
+                    if (link.internal()
+                            && isSafeToVisit(link.href())
+                            && queue.size() < MAX_QUEUE_SIZE
+                            && seen.add(normalizeKey(link.href()))) {
+                        queue.add(link.href());
+                    }
+                }
+            }
+
+            if (pages.isEmpty()) {
+                return ExplorationResult.failed("The browser could not open this website.");
+            }
+            return new ExplorationResult(true, startUrl, List.copyOf(pages), List.copyOf(skipped),
+                    List.copyOf(blocked), List.copyOf(consoleErrors), null);
+
+        } catch (PlaywrightException e) {
+            log.warn("Browser failure while exploring {}: {}", startUrl, e.getMessage());
+            return ExplorationResult.failed("The browser could not open this website.");
+        } catch (IOException e) {
+            log.error("Could not save screenshot", e);
+            return ExplorationResult.failed("The screenshot could not be saved.");
+        }
+    }
+
+    /** Opens one page by URL (never by clicking) and extracts what a visitor could see. */
+    private PageInfo visit(Page page, String url, String siteHost) throws IOException {
+        Response response = page.navigate(url, new Page.NavigateOptions().setWaitUntil(WaitUntilState.LOAD));
+
+        String finalUrl = page.url();
+        if (!sameSite(finalUrl, siteHost)) {
+            return null; // redirected away from the site under test: do not inspect it
+        }
+
+        String fileName = saveScreenshot(page);
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> data = (Map<String, Object>) page.evaluate(EXTRACT_SCRIPT);
+
+        List<LinkInfo> links = new ArrayList<>();
+        if (data.get("links") instanceof List<?> rawLinks) {
+            for (Object item : rawLinks) {
+                if (item instanceof Map<?, ?> m) {
+                    String href = str(m.get("href"));
+                    links.add(new LinkInfo(truncate(str(m.get("text"))), href, sameSite(href, siteHost)));
+                }
+            }
+        }
+
+        List<FormInfo> forms = new ArrayList<>();
+        if (data.get("forms") instanceof List<?> rawForms) {
+            for (Object item : rawForms) {
+                if (item instanceof Map<?, ?> m) {
+                    forms.add(new FormInfo(
+                            truncate(str(m.get("action"))),
+                            str(m.get("method")),
+                            strings(m.get("fields")),
+                            Boolean.TRUE.equals(m.get("hasPassword"))));
+                }
+            }
+        }
+
+        return new PageInfo(
+                finalUrl,
+                truncate(page.title()),
+                response != null ? response.status() : null,
+                fileName,
+                truncate(str(data.get("metaDescription"))),
+                truncate(str(data.get("language"))),
+                strings(data.get("headings")),
+                strings(data.get("navItems")),
+                links,
+                forms,
+                strings(data.get("buttons")),
+                intOf(data.get("imageCount")),
+                intOf(data.get("imagesMissingAlt")),
+                Boolean.TRUE.equals(data.get("hasSearchBox")),
+                truncate(str(data.get("textSample"))));
+    }
+
+    // ---------------------------------------------------------------- shared helpers
+
+    /** Security gate: EVERY request the page makes passes through our validator first. */
+    private void installSecurityGate(BrowserContext context, List<String> blocked) {
+        context.route("**/*", route -> {
+            String requestUrl = route.request().url();
+            if (isHarmlessInternalScheme(requestUrl) || urlValidator.validate(requestUrl).allowed()) {
+                route.resume();
+            } else {
+                if (blocked.size() < MAX_LIST_SIZE) {
+                    blocked.add(requestUrl);
+                }
+                route.abort();
+            }
+        });
+    }
+
+    private Page newConfiguredPage(BrowserContext context, List<String> consoleErrors) {
+        Page page = context.newPage();
+        page.setDefaultNavigationTimeout(20_000);
+        page.setDefaultTimeout(10_000);
+        // Console text comes from the website, so it is untrusted: truncate and store only.
+        page.onConsoleMessage(message -> {
+            if ("error".equals(message.type()) && consoleErrors.size() < MAX_LIST_SIZE) {
+                consoleErrors.add(truncate(message.text()));
+            }
+        });
+        return page;
+    }
+
+    private String saveScreenshot(Page page) throws IOException {
+        String fileName = UUID.randomUUID() + ".png";
+        Files.createDirectories(screenshotDir);
+        byte[] png = page.screenshot(new Page.ScreenshotOptions().setFullPage(false));
+        Files.write(screenshotDir.resolve(fileName), png);
+        return fileName;
     }
 
     private Browser.NewContextOptions contextOptions() {
@@ -143,9 +353,69 @@ public class BrowserService {
         log.warn("No browser worker configured: using a LOCAL browser (development only)");
         return playwright.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true));
     }
-    
+
+    private boolean isSafeToVisit(String href) {
+        try {
+            URI uri = URI.create(href);
+            String scheme = uri.getScheme();
+            if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
+                return false;
+            }
+            String pathAndQuery = (uri.getPath() == null ? "" : uri.getPath())
+                    + (uri.getQuery() == null ? "" : "?" + uri.getQuery());
+            return !RISKY_URL.matcher(pathAndQuery).find()
+                    && !FILE_URL.matcher(uri.getPath() == null ? "" : uri.getPath()).find();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private boolean sameSite(String url, String siteHost) {
+        try {
+            String host = URI.create(url).getHost();
+            return host != null && siteHost != null
+                    && stripWww(host).equalsIgnoreCase(stripWww(siteHost));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private String stripWww(String host) {
+        return host.toLowerCase().startsWith("www.") ? host.substring(4) : host;
+    }
+
+    /** Same page with or without #fragment or trailing slash counts as one page. */
+    private String normalizeKey(String url) {
+        try {
+            URI u = URI.create(url);
+            String path = (u.getRawPath() == null || u.getRawPath().isEmpty()) ? "/" : u.getRawPath();
+            if (path.length() > 1 && path.endsWith("/")) {
+                path = path.substring(0, path.length() - 1);
+            }
+            return u.getScheme() + "://" + stripWww(u.getHost()) + path
+                    + (u.getRawQuery() != null ? "?" + u.getRawQuery() : "");
+        } catch (RuntimeException e) {
+            return url;
+        }
+    }
+
     private boolean isHarmlessInternalScheme(String url) {
         return url.startsWith("data:") || url.startsWith("blob:") || url.startsWith("about:");
+    }
+
+    private static String str(Object o) {
+        return o == null ? "" : String.valueOf(o);
+    }
+
+    private static int intOf(Object o) {
+        return o instanceof Number n ? n.intValue() : 0;
+    }
+
+    private List<String> strings(Object o) {
+        if (!(o instanceof List<?> list)) {
+            return List.of();
+        }
+        return list.stream().map(item -> truncate(str(item))).limit(MAX_LIST_SIZE).toList();
     }
 
     private String truncate(String text) {

@@ -15,6 +15,12 @@ public class BrowserController {
     public record SnapshotRequest(String url, boolean authorized) {
     }
 
+    public record ExploreRequest(String url, boolean authorized, Integer maxPages) {
+    }
+
+    private static final String NOT_AUTHORIZED =
+            "You must confirm that you own this website or have permission to test it.";
+
     private final PreflightService preflightService;
     private final BrowserService browserService;
 
@@ -26,13 +32,25 @@ public class BrowserController {
     @PostMapping("/snapshot")
     public SnapshotResult snapshot(@RequestBody SnapshotRequest request) {
         if (!request.authorized()) {
-            return SnapshotResult.failed(
-                    "You must confirm that you own this website or have permission to test it.");
+            return SnapshotResult.failed(NOT_AUTHORIZED);
         }
         PreflightResult preflight = preflightService.check(request.url());
         if (!preflight.allowed()) {
             return SnapshotResult.failed(preflight.reason());
         }
         return browserService.snapshot(preflight.finalUrl());
+    }
+
+    @PostMapping("/explore")
+    public ExplorationResult explore(@RequestBody ExploreRequest request) {
+        if (!request.authorized()) {
+            return ExplorationResult.failed(NOT_AUTHORIZED);
+        }
+        PreflightResult preflight = preflightService.check(request.url());
+        if (!preflight.allowed()) {
+            return ExplorationResult.failed(preflight.reason());
+        }
+        int maxPages = request.maxPages() == null ? 3 : request.maxPages();
+        return browserService.explore(preflight.finalUrl(), maxPages);
     }
 }

@@ -1,0 +1,6 @@
+package backend.understanding;
+
+public enum SiteCategory {
+    PORTFOLIO, ECOMMERCE, BOOKSTORE, EDUCATIONAL, SAAS, RESTAURANT,
+    TRAVEL, NEWS, SERVICE_MARKETPLACE, UNKNOWN
+}
