@@ -20,9 +20,34 @@
     I confirm that I own this website or have permission to test it.
   </label>
 
-  <button [disabled]="!canStart()" (click)="start()">Start analysis</button>
+  <button [disabled]="!canStart()" (click)="start()">
+    {{ loading() ? 'Checking...' : 'Start analysis' }}
+  </button>
 
-  @if (message()) {
-    <div class="info">{{ message() }}</div>
+  @if (error()) {
+    <div class="info bad">{{ error() }}</div>
+  }
+
+  @if (result(); as r) {
+    @if (r.allowed) {
+      <div class="info good">
+        Preflight passed (HTTP {{ r.statusCode }}). The website is reachable and safe to open.
+        <br />
+        Real analysis starts in Phase 3.
+      </div>
+    } @else {
+      <div class="info bad">Blocked: {{ r.reason }}</div>
+    }
+
+    @if (r.redirectChain.length > 1) {
+      <div class="chain">
+        <strong>Redirect chain</strong>
+        <ol>
+          @for (hop of r.redirectChain; track $index) {
+            <li>{{ hop }}</li>
+          }
+        </ol>
+      </div>
+    }
   }
 </section>

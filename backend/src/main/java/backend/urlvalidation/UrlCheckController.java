@@ -1,4 +1,5 @@
 package backend.urlvalidation;
+
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -11,18 +12,18 @@ public class UrlCheckController {
     public record UrlCheckRequest(String url, boolean authorized) {
     }
 
-    private final UrlValidator urlValidator;
+    private final PreflightService preflightService;
 
-    public UrlCheckController(UrlValidator urlValidator) {
-        this.urlValidator = urlValidator;
+    public UrlCheckController(PreflightService preflightService) {
+        this.preflightService = preflightService;
     }
 
     @PostMapping
-    public UrlValidationResult check(@RequestBody UrlCheckRequest request) {
+    public PreflightResult check(@RequestBody UrlCheckRequest request) {
         if (!request.authorized()) {
-            return UrlValidationResult.rejected(
+            return PreflightResult.rejected(
                     "You must confirm that you own this website or have permission to test it.");
         }
-        return urlValidator.validate(request.url());
+        return preflightService.check(request.url());
     }
 }

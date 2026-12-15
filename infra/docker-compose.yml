@@ -16,5 +16,59 @@ services:
       timeout: 3s
       retries: 10
 
+  browser-worker:
+    build: ../browser-worker
+    image: webpilot-browser-worker:1.49.0
+    container_name: webpilot-browser-worker
+    init: true
+    networks:
+      - worker_internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 512
+    shm_size: "1gb"
+    restart: unless-stopped
+
+  egress-proxy:
+    image: ubuntu/squid:latest
+    container_name: webpilot-egress-proxy
+    volumes:
+      - ./squid.conf:/etc/squid/squid.conf:ro
+    networks:
+      - worker_internal
+      - egress
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    restart: unless-stopped
+
+  worker-gateway:
+    image: alpine/socat:latest
+    container_name: webpilot-worker-gateway
+    command: ["TCP-LISTEN:3000,fork,reuseaddr", "TCP:browser-worker:3000"]
+    user: "65534:65534"
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks:
+      - worker_internal
+      - ingress
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - browser-worker
+    restart: unless-stopped
+
+networks:
+  worker_internal:
+    internal: true
+  egress:
+  ingress:
+
 volumes:
   webpilot_pgdata:
