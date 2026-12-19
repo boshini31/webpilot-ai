@@ -55,7 +55,7 @@ public class ActionParser {
             return ParseResult.failure("The target ID has an invalid format.");
         }
 
-        String argument = PromptSanitizer.clean(raw.argument(), 20);
+        String argument = PromptSanitizer.clean(raw.argument(), 40);
         return ParseResult.success(new AgentAction(
                 type,
                 target,

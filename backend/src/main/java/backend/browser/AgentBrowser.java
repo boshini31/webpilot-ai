@@ -10,6 +10,9 @@ public interface AgentBrowser {
 
     PageInfo scroll(boolean down);
 
+    /** Types a validated phrase into the page's search box and submits it. */
+    PageInfo search(String term);
+
     PageInfo back();
 
     List<String> blockedRequests();

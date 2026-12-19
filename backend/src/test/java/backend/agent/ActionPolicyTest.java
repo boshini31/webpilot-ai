@@ -11,6 +11,7 @@ import backend.urlvalidation.UrlValidator;
 class ActionPolicyTest {
 
     private final ActionPolicy policy = new ActionPolicy(new UrlValidator());
+    private final ElementMenu searchMenu = new ElementMenu("https://8.8.8.8/", List.of(), true);
 
     private final ElementMenu menu = new ElementMenu("https://8.8.8.8/", List.of(
             new MenuItem("L1", "Projects", "https://8.8.8.8/projects", true),
@@ -129,5 +130,37 @@ class ActionPolicyTest {
     @Test
     void nullActionIsDenied() {
         expect(PolicyDecision.Verdict.DENY, "INVALID_ACTION", policy.evaluate(null, menu, session()));
+    }
+
+    @Test
+    void allowsSimpleSearchWhenThePageHasASearchBox() {
+        expect(PolicyDecision.Verdict.ALLOW, "SEARCH",
+                policy.evaluate(act(ActionType.SEARCH, null, "java course"), searchMenu, session()));
+    }
+
+    @Test
+    void deniesSearchWhenNoSearchBoxWasObserved() {
+        expect(PolicyDecision.Verdict.DENY, "NO_SEARCH_BOX",
+                policy.evaluate(act(ActionType.SEARCH, null, "java course"), menu, session()));
+    }
+
+    @Test
+    void deniesUnsafeSearchTerms() {
+        String[] terms = { "http://169.254.169.254", "a; DROP TABLE users", "<script>alert(1)</script>",
+                "../../etc/passwd", "", "   ", null, "x".repeat(31) };
+        for (String term : terms) {
+            PolicyDecision d = policy.evaluate(act(ActionType.SEARCH, null, term), searchMenu, session());
+            assertEquals(PolicyDecision.Verdict.DENY, d.verdict(), "term: " + term);
+            assertEquals("BAD_ARGUMENT", d.rule(), "term: " + term);
+        }
+    }
+
+    @Test
+    void deniesAThirdSearch() {
+        AgentSession s = session();
+        s.recordSearch();
+        s.recordSearch();
+        expect(PolicyDecision.Verdict.DENY, "SEARCH_LIMIT",
+                policy.evaluate(act(ActionType.SEARCH, null, "java"), searchMenu, s));
     }
 }

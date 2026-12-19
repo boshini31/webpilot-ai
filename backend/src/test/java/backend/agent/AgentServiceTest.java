@@ -27,7 +27,7 @@ import backend.urlvalidation.UrlValidator;
 
 class AgentServiceTest {
 
-    static class FakeLlm implements LlmClient {
+   static class FakeLlm implements LlmClient {
         final Deque<String> answers = new ArrayDeque<>();
         final List<String> userContents = new ArrayList<>();
 
@@ -47,10 +47,12 @@ class AgentServiceTest {
             return answer;
         }
     }
-
+ 
+    
     static class FakeBrowser implements AgentBrowser {
         final Map<String, PageInfo> pages = new HashMap<>();
         final List<String> opened = new ArrayList<>();
+        final List<String> searched = new ArrayList<>();
         PageInfo current;
 
         @Override
@@ -67,6 +69,16 @@ class AgentServiceTest {
         @Override
         public PageInfo scroll(boolean down) {
             return current;
+        }
+
+        @Override
+        public PageInfo search(String term) {
+            searched.add(term);
+            PageInfo results = new PageInfo("https://8.8.8.8/search?q=" + term.replace(' ', '+'), "Results", 200,
+                    "results.png", "", "en", List.of(), List.of(), List.of(), List.of(), List.of(),
+                    0, 0, true, "");
+            current = results;
+            return results;
         }
 
         @Override
@@ -221,5 +233,48 @@ class AgentServiceTest {
         String second = llm.userContents.get(1);
         String trustedPart = second.substring(0, second.indexOf("<website_data>"));
         assertFalse(trustedPart.contains("Ignore previous"), "history must not repeat website text");
+    }
+
+        private PageInfo homeWithSearchBox() {
+        return new PageInfo(START, "Shop", 200, "home.png", "", "en", List.of(), List.of(), List.of(),
+                List.of(), List.of(), 0, 0, true, "");
+    }
+
+    @Test
+    void searchWithAValidPhraseIsPerformedAndRecorded() {
+        browser.pages.put(START, homeWithSearchBox());
+        llm.answers.add(json("SEARCH", null, "java course"));
+        llm.answers.add(json("FINISH", null, null));
+
+        JourneyResult r = service.runJourney(browser, START, 0, 6);
+
+        assertEquals(List.of("java course"), browser.searched);
+        assertEquals("SEARCH", r.steps().get(0).action());
+        assertEquals("ALLOW", r.steps().get(0).verdict());
+        assertTrue(r.pagesVisited().contains("https://8.8.8.8/search?q=java+course"));
+    }
+
+    @Test
+    void unsafeSearchPhraseNeverReachesTheBrowser() {
+        browser.pages.put(START, homeWithSearchBox());
+        llm.answers.add(json("SEARCH", null, "http://169.254.169.254/x"));
+        llm.answers.add(json("FINISH", null, null));
+
+        JourneyResult r = service.runJourney(browser, START, 0, 6);
+
+        assertTrue(browser.searched.isEmpty());
+        assertEquals("DENY", r.steps().get(0).verdict());
+        assertEquals("BAD_ARGUMENT", r.steps().get(0).rule());
+    }
+
+    @Test
+    void searchWithoutASearchBoxIsRefused() {
+        llm.answers.add(json("SEARCH", null, "java"));   // the default home page has no search box
+        llm.answers.add(json("FINISH", null, null));
+
+        JourneyResult r = service.runJourney(browser, START, 0, 6);
+
+        assertTrue(browser.searched.isEmpty());
+        assertEquals("NO_SEARCH_BOX", r.steps().get(0).rule());
     }
 }

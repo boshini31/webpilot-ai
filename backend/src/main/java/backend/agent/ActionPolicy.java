@@ -21,7 +21,8 @@ public class ActionPolicy {
 
     private static final Logger log = LoggerFactory.getLogger(ActionPolicy.class);
     private static final Pattern TARGET_ID = Pattern.compile("^L\\d{1,3}$");
-
+    private static final Pattern SEARCH_TERM = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9 ]{0,29}$");
+    private static final int MAX_SEARCHES = 2;
     private final UrlValidator urlValidator;
 
     public ActionPolicy(UrlValidator urlValidator) {
@@ -53,6 +54,7 @@ public class ActionPolicy {
             case SCROLL -> scroll(action);
             case OPEN_LINK -> openLink(action, menu, session);
             case FINISH -> PolicyDecision.allow("FINISH", "Finishing is always allowed.");
+            case SEARCH -> search(action, menu, session);
         };
     }
 
@@ -64,6 +66,20 @@ public class ActionPolicy {
         return PolicyDecision.deny("BAD_ARGUMENT", "Scroll direction must be UP or DOWN.");
     }
 
+    private PolicyDecision search(AgentAction action, ElementMenu menu, AgentSession session) {
+        if (!menu.hasSearchBox()) {
+            return PolicyDecision.deny("NO_SEARCH_BOX", "No search box was observed on this page.");
+        }
+        if (session.searchesTaken() >= MAX_SEARCHES) {
+            return PolicyDecision.deny("SEARCH_LIMIT", "The search limit for this analysis was reached.");
+        }
+        String term = action.argument() == null ? "" : action.argument().trim();
+        if (!SEARCH_TERM.matcher(term).matches()) {
+            return PolicyDecision.deny("BAD_ARGUMENT",
+                    "A search phrase may only contain letters, digits and spaces (30 characters at most).");
+        }
+        return PolicyDecision.allow("SEARCH", "A short, harmless search phrase on an observed search box.");
+    }
     private PolicyDecision openLink(AgentAction action, ElementMenu menu, AgentSession session) {
         String id = action.targetId();
         if (id == null || !TARGET_ID.matcher(id).matches()) {

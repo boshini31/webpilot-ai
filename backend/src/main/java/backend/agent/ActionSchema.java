@@ -19,7 +19,7 @@ public final class ActionSchema {
                     "targetId", Map.of("type", List.of("string", "null"),
                             "description", "Menu ID such as L3, for OPEN_LINK only"),
                     "argument", Map.of("type", List.of("string", "null"),
-                            "description", "UP or DOWN, for SCROLL only"),
+                            "description", "UP or DOWN for SCROLL; a short search phrase for SEARCH; otherwise null"),
                     "reason", Map.of("type", "string",
                             "description", "One short sentence on why this helps the user journey")));
 }

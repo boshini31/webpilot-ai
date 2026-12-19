@@ -113,7 +113,10 @@ public class JourneyAssessor {
             notTested.add(riskyLinks.size()
                     + " link(s) look like they could have side effects and were not opened without approval.");
         }
-        notTested.add("Search boxes, filters and forms are not tested yet.");
+                boolean searched = steps.stream().anyMatch(s -> "SEARCH".equals(s.action())
+                && "ALLOW".equals(s.verdict()) && s.outcome() != null && !s.outcome().startsWith("Failed"));
+        notTested.add(searched ? "Filters and forms are not tested yet."
+                : "Search boxes, filters and forms are not tested yet.");
 
         String status;
         if ("FINISHED".equals(outcome)) {

@@ -33,7 +33,8 @@ import com.microsoft.playwright.Response;
 import com.microsoft.playwright.options.Proxy;
 import com.microsoft.playwright.options.ServiceWorkerPolicy;
 import com.microsoft.playwright.options.WaitUntilState;
-
+import com.microsoft.playwright.Locator;
+import com.microsoft.playwright.options.LoadState;
 import backend.urlvalidation.UrlValidator;
 
 @Service
@@ -96,6 +97,24 @@ public class BrowserService {
             }
             """;
 
+        // The AI never supplies a selector: the search box is found with these fixed ones.
+    private static final String SEARCH_BOX_SELECTOR =
+            "input[type=search]:visible, [role=search] input:visible, input[name*='search' i]:visible, "
+                    + "input[placeholder*='search' i]:visible, input[aria-label*='search' i]:visible";
+
+    // Runs on the found element. Anything other than "ok" means: do not type here.
+    private static final String CHECK_SEARCH_BOX_SCRIPT = """
+            el => {
+              const t = (el.type || 'text').toLowerCase();
+              if (['password','email','tel','number','file','hidden'].includes(t)) return 'bad-type';
+              const f = el.form;
+              if (f) {
+                if (f.querySelector('input[type=password]')) return 'login-form';
+                if ((f.method || 'get').toLowerCase() !== 'get') return 'not-get';
+              }
+              return 'ok';
+            }
+            """;
     // Resource limit: at most 2 browsers open at the same time.
     private final Semaphore slots = new Semaphore(2);
 
@@ -352,6 +371,39 @@ public class BrowserService {
                     }
                 }
 
+                                @Override
+                public PageInfo search(String term) {
+                    try {
+                        Locator box = page.locator(SEARCH_BOX_SELECTOR).first();
+                        if (box.count() == 0) {
+                            throw new BrowserActionException("No visible search box was found.");
+                        }
+                        if (!"ok".equals(box.evaluate(CHECK_SEARCH_BOX_SCRIPT))) {
+                            throw new BrowserActionException(
+                                    "The search box is not part of a simple, safe search form.");
+                        }
+                        box.fill(term);
+                        box.press("Enter");
+                        try {
+                            page.waitForLoadState(LoadState.LOAD);
+                        } catch (PlaywrightException ignored) {
+                            // single-page apps may not reload; the pause below covers them
+                        }
+                        page.waitForTimeout(1200);
+                        PageInfo info = extractCurrent(page, null, siteHost);
+                        if (info == null) {
+                            leaveOffSitePage(page);
+                            throw new BrowserActionException("The search led to another website.");
+                        }
+                        return info;
+                    } catch (PlaywrightException e) {
+                        log.warn("Search failed: {}", e.getMessage());
+                        throw new BrowserActionException("The search could not be completed.");
+                    } catch (IOException e) {
+                        throw new BrowserActionException("The screenshot could not be saved.");
+                    }
+                }
+                
                 @Override
                 public PageInfo back() {
                     try {

@@ -5,7 +5,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 public class AgentSession {
-
+    private int searches;
     private final String siteHost;
     private final int maxActions;
     private int actionsTaken;
@@ -32,6 +32,14 @@ public class AgentSession {
         actionsTaken++;
     }
 
+        public int searchesTaken() {
+        return searches;
+    }
+
+    public void recordSearch() {
+        searches++;
+    }
+    
     public void recordVisit(String url) {
         visited.add(normalize(url));
     }

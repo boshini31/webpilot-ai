@@ -10,7 +10,11 @@ import backend.browser.LinkInfo;
 import backend.browser.PageInfo;
 
 /** The numbered list of things the AI may refer to. It can only pick IDs from here. */
-public record ElementMenu(String pageUrl, List<MenuItem> items) {
+public record ElementMenu(String pageUrl, List<MenuItem> items, boolean hasSearchBox) {
+
+    public ElementMenu(String pageUrl, List<MenuItem> items) {
+        this(pageUrl, items, false);
+    }
 
     public static ElementMenu from(PageInfo page, int maxItems) {
         List<MenuItem> items = new ArrayList<>();
@@ -24,7 +28,7 @@ public record ElementMenu(String pageUrl, List<MenuItem> items) {
             }
             items.add(new MenuItem("L" + (items.size() + 1), link.text(), link.href(), link.internal()));
         }
-        return new ElementMenu(page.url(), items);
+        return new ElementMenu(page.url(), items, page.hasSearchBox());
     }
 
     public Optional<MenuItem> find(String id) {

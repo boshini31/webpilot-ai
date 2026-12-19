@@ -45,4 +45,13 @@ class ActionParserTest {
         assertTrue(r.ok());
         assertFalse(r.action().reason().contains("<"));
     }
+
+    @Test
+    void parsesSearchAction() {
+        ActionParser.ParseResult r = parser.parse(
+                "{\"action\":\"SEARCH\",\"targetId\":null,\"argument\":\"java course\",\"reason\":\"Find courses\"}");
+        assertTrue(r.ok());
+        assertEquals(ActionType.SEARCH, r.action().type());
+        assertEquals("java course", r.action().argument());
+    }
 }
