@@ -93,7 +93,7 @@ class AgentServiceTest {
         llm = new FakeLlm();
         browser = new FakeBrowser();
         service = new AgentService(null, new UnderstandingService(), new AiUnderstandingService(llm),
-                llm, new ActionParser(), new ActionPolicy(new UrlValidator()));
+                llm, new ActionParser(), new ActionPolicy(new UrlValidator()),new JourneyAssessor());
 
         PageInfo home = new PageInfo(START, "Jane | Software Engineer", 200, "home.png", "", "en",
                 List.of("H1: Hi"), List.of("Projects"),

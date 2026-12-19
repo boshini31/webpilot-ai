@@ -42,7 +42,7 @@ public final class IpAddressPolicy {
                 || a >= 224;                            // multicast + reserved
     }
 
-    private static boolean isBlockedIpv6(byte[] b) {
+      private static boolean isBlockedIpv6(byte[] b) {
         int first = b[0] & 0xFF;
         int second = b[1] & 0xFF;
 
@@ -58,9 +58,29 @@ public final class IpAddressPolicy {
             return isBlockedIpv4(new byte[] { b[12], b[13], b[14], b[15] });
         }
 
+        // NAT64 well-known prefix 64:ff9b::/96: the real server is the embedded IPv4 address,
+        // so it gets exactly the same checks as a plain IPv4 address.
+        if (isNat64Prefix96(b)) {
+            return isBlockedIpv4(new byte[] { b[12], b[13], b[14], b[15] });
+        }
+
         return (first & 0xFE) == 0xFC                       // fc00::/7 unique local
                 || (first == 0xFE && (second & 0xC0) == 0x80) // fe80::/10 link-local
                 || (first == 0x20 && second == 0x01 && b[2] == 0x0D && (b[3] & 0xFF) == 0xB8) // 2001:db8::/32 documentation
-                || (first == 0x00 && second == 0x64 && (b[2] & 0xFF) == 0xFF && (b[3] & 0xFF) == 0x9B); // 64:ff9b::/96 NAT64
+                // any other 64:ff9b::/32 address (for example the local-use 64:ff9b:1::/48) stays blocked
+                || (first == 0x00 && second == 0x64 && (b[2] & 0xFF) == 0xFF && (b[3] & 0xFF) == 0x9B);
+    }
+
+     /** True only for exactly 64:ff9b::/96 (bytes 4 to 11 are zero). */
+    private static boolean isNat64Prefix96(byte[] b) {
+        if (b[0] != 0x00 || b[1] != 0x64 || (b[2] & 0xFF) != 0xFF || (b[3] & 0xFF) != 0x9B) {
+            return false;
+        }
+        for (int i = 4; i < 12; i++) {
+            if (b[i] != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 }

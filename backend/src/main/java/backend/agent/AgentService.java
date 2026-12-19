@@ -66,19 +66,20 @@ public class AgentService {
     private final LlmClient llm;
     private final ActionParser parser;
     private final ActionPolicy policy;
-
+    private final JourneyAssessor assessor;
     public AgentService(BrowserService browserService,
                         UnderstandingService understandingService,
                         AiUnderstandingService aiUnderstandingService,
                         LlmClient llm,
                         ActionParser parser,
-                        ActionPolicy policy) {
+                        ActionPolicy policy,JourneyAssessor assessor) {
         this.browserService = browserService;
         this.understandingService = understandingService;
         this.aiUnderstandingService = aiUnderstandingService;
         this.llm = llm;
         this.parser = parser;
         this.policy = policy;
+        this.assessor = assessor; 
     }
 
     public JourneyResult run(String startUrl, Integer personaIndex, int requestedMaxActions) {
@@ -236,7 +237,8 @@ public class AgentService {
                 List.copyOf(steps),
                 visited.stream().map(PageInfo::url).toList(),
                 aiUnderstandingService.detectInjection(visited),
-                browser.blockedRequests());
+                browser.blockedRequests(),
+            assessor.assess(outcome, steps, visited));
     }
 
     // ------------------------------------------------------------------ helpers

@@ -13,10 +13,10 @@ public record JourneyResult(
         List<JourneyStep> steps,
         List<String> pagesVisited,
         List<String> promptInjectionIndicators,
-        List<String> blockedRequests) {
+        List<String> blockedRequests,JourneyAssessment assessment) {
 
     public static JourneyResult failed(String reason) {
         return new JourneyResult(false, reason, null, null, null, 0, 0,
-                List.of(), List.of(), List.of(), List.of());
+                List.of(), List.of(), List.of(), List.of(), null);
     }
 }
