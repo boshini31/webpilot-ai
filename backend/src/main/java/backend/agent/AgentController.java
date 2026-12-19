@@ -20,20 +20,28 @@ public class AgentController {
     public record Response(boolean success, String reason, ElementMenu menu) {
     }
 
-    private final PreflightService preflightService;
-    private final BrowserService browserService;
-
-    public AgentController(PreflightService preflightService, BrowserService browserService) {
-        this.preflightService = preflightService;
-        this.browserService = browserService;
+    public record JourneyRequest(String url, boolean authorized, Integer maxActions, Integer personaIndex) {
     }
 
-    /** Shows what the AI would be allowed to refer to. Useful for checking the menu by eye. */
+    private static final String NOT_AUTHORIZED =
+            "You must confirm that you own this website or have permission to test it.";
+
+    private final PreflightService preflightService;
+    private final BrowserService browserService;
+    private final AgentService agentService;
+
+    public AgentController(PreflightService preflightService, BrowserService browserService,
+                           AgentService agentService) {
+        this.preflightService = preflightService;
+        this.browserService = browserService;
+        this.agentService = agentService;
+    }
+
+    /** Shows what the AI would be allowed to refer to. */
     @PostMapping("/menu")
     public Response menu(@RequestBody Request request) {
         if (!request.authorized()) {
-            return new Response(false,
-                    "You must confirm that you own this website or have permission to test it.", null);
+            return new Response(false, NOT_AUTHORIZED, null);
         }
         PreflightResult preflight = preflightService.check(request.url());
         if (!preflight.allowed()) {
@@ -44,5 +52,19 @@ public class AgentController {
             return new Response(false, exploration.reason(), null);
         }
         return new Response(true, null, ElementMenu.from(exploration.pages().get(0), 40));
+    }
+
+    /** Runs one AI-guided visitor journey. Authorization and preflight come first, always. */
+    @PostMapping("/journey")
+    public JourneyResult journey(@RequestBody JourneyRequest request) {
+        if (!request.authorized()) {
+            return JourneyResult.failed(NOT_AUTHORIZED);
+        }
+        PreflightResult preflight = preflightService.check(request.url());
+        if (!preflight.allowed()) {
+            return JourneyResult.failed(preflight.reason());
+        }
+                int maxActions = request.maxActions() == null ? 8 : request.maxActions();
+        return agentService.run(preflight.finalUrl(), request.personaIndex(), maxActions);
     }
 }

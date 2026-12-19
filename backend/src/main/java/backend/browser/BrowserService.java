@@ -47,12 +47,7 @@ public class BrowserService {
     private static final int MAX_QUEUE_SIZE = 50;
     private static final Duration EXPLORE_BUDGET = Duration.ofSeconds(90);
 
-    // Links we never visit automatically (could have side effects).
-    private static final Pattern RISKY_URL = Pattern.compile(
-            "(?i)(logout|log-out|signout|sign-out|delete|remove|unsubscribe|checkout|payment|order|download)");
-    // File types we never open (downloads / non-pages).
-    private static final Pattern FILE_URL = Pattern.compile(
-            "(?i)\\.(pdf|zip|rar|7z|gz|tar|exe|msi|dmg|apk|iso|mp3|mp4|avi|mov|docx?|xlsx?|pptx?)$");
+    
 
     // Runs inside the page. Returns plain data only; we never execute anything we read.
     private static final String EXTRACT_SCRIPT = """
@@ -242,9 +237,13 @@ public class BrowserService {
     }
 
     /** Opens one page by URL (never by clicking) and extracts what a visitor could see. */
-    private PageInfo visit(Page page, String url, String siteHost) throws IOException {
+       private PageInfo visit(Page page, String url, String siteHost) throws IOException {
         Response response = page.navigate(url, new Page.NavigateOptions().setWaitUntil(WaitUntilState.LOAD));
+        return extractCurrent(page, response, siteHost);
+    }
 
+    /** Reads the page the browser is on right now. Returns null if it left the site under test. */
+    private PageInfo extractCurrent(Page page, Response response, String siteHost) throws IOException {
         String finalUrl = page.url();
         if (!sameSite(finalUrl, siteHost)) {
             return null; // redirected away from the site under test: do not inspect it
@@ -295,7 +294,106 @@ public class BrowserService {
                 Boolean.TRUE.equals(data.get("hasSearchBox")),
                 truncate(str(data.get("textSample"))));
     }
+         // ---------------------------------------------------------------- agent session (Phase 5C)
 
+    /**
+     * Opens one isolated browser session and hands it to the task. The task only gets the small
+     * AgentBrowser interface: it cannot click, type or run scripts of its own.
+     */
+    public <T> T runAgentSession(String startUrl, AgentTask<T> task) {
+        if (!slots.tryAcquire()) {
+            throw new BrowserUnavailableException("The server is busy. Please try again in a moment.");
+        }
+        List<String> blocked = Collections.synchronizedList(new ArrayList<>());
+        List<String> consoleErrors = Collections.synchronizedList(new ArrayList<>());
+
+        try (Playwright playwright = Playwright.create();
+             Browser browser = openBrowser(playwright);
+             BrowserContext context = browser.newContext(contextOptions())) {
+
+            installSecurityGate(context, blocked);
+            Page page = newConfiguredPage(context, consoleErrors);
+            String siteHost = URI.create(startUrl).getHost();
+
+            AgentBrowser agentBrowser = new AgentBrowser() {
+                @Override
+                public PageInfo open(String url) {
+                    try {
+                        PageInfo info = visit(page, url, siteHost);
+                        if (info == null) {
+                            leaveOffSitePage(page);
+                            throw new BrowserActionException(
+                                    "The link led to another website, so it was not inspected.");
+                        }
+                        return info;
+                    } catch (PlaywrightException e) {
+                        log.warn("Could not open a page: {}", e.getMessage());
+                        throw new BrowserActionException("The page could not be opened.");
+                    } catch (IOException e) {
+                        throw new BrowserActionException("The screenshot could not be saved.");
+                    }
+                }
+
+                @Override
+                public PageInfo scroll(boolean down) {
+                    try {
+                        page.evaluate("d => window.scrollBy(0, d * window.innerHeight * 0.8)", down ? 1 : -1);
+                        page.waitForTimeout(700);
+                        PageInfo info = extractCurrent(page, null, siteHost);
+                        if (info == null) {
+                            leaveOffSitePage(page);
+                            throw new BrowserActionException("The page moved to another website.");
+                        }
+                        return info;
+                    } catch (PlaywrightException e) {
+                        throw new BrowserActionException("Scrolling failed.");
+                    } catch (IOException e) {
+                        throw new BrowserActionException("The screenshot could not be saved.");
+                    }
+                }
+
+                @Override
+                public PageInfo back() {
+                    try {
+                        Response response = page.goBack(new Page.GoBackOptions().setWaitUntil(WaitUntilState.LOAD));
+                        if (response == null) {
+                            throw new BrowserActionException("There is no previous page to go back to.");
+                        }
+                        PageInfo info = extractCurrent(page, response, siteHost);
+                        if (info == null) {
+                            throw new BrowserActionException("The previous page is on another website.");
+                        }
+                        return info;
+                    } catch (PlaywrightException e) {
+                        throw new BrowserActionException("Going back failed.");
+                    } catch (IOException e) {
+                        throw new BrowserActionException("The screenshot could not be saved.");
+                    }
+                }
+
+                @Override
+                public List<String> blockedRequests() {
+                    return List.copyOf(blocked);
+                }
+            };
+
+            return task.run(agentBrowser);
+
+        } catch (PlaywrightException e) {
+            log.warn("Browser failure during agent session: {}", e.getMessage());
+            throw new BrowserUnavailableException("The browser could not open this website.");
+        } finally {
+            slots.release();
+        }
+    }
+
+    private void leaveOffSitePage(Page page) {
+        try {
+            page.goBack();
+        } catch (PlaywrightException ignored) {
+            // nothing to recover
+        }
+    }
     // ---------------------------------------------------------------- shared helpers
 
     /** Security gate: EVERY request the page makes passes through our validator first. */
@@ -363,8 +461,7 @@ public class BrowserService {
             }
             String pathAndQuery = (uri.getPath() == null ? "" : uri.getPath())
                     + (uri.getQuery() == null ? "" : "?" + uri.getQuery());
-            return !RISKY_URL.matcher(pathAndQuery).find()
-                    && !FILE_URL.matcher(uri.getPath() == null ? "" : uri.getPath()).find();
+                       return !LinkSafety.isRisky(uri, "") && !LinkSafety.isFile(uri);
         } catch (IllegalArgumentException e) {
             return false;
         }

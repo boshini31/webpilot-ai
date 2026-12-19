@@ -9,7 +9,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -24,7 +24,10 @@ import tools.jackson.databind.json.JsonMapper;
 public class OpenAiLlmClient implements LlmClient {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiLlmClient.class);
-
+    
+    private static final int MAX_ATTEMPTS = 3;
+    private static final Set<Integer> RETRYABLE = Set.of(429, 500, 502, 503, 504);
+    
     @JsonIgnoreProperties(ignoreUnknown = true)
     record ChatResponse(List<Choice> choices) {
     }
@@ -95,7 +98,7 @@ public class OpenAiLlmClient implements LlmClient {
                     .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
                     .build();
 
-            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+                        HttpResponse<String> response = sendWithRetry(request);
 
             if (response.statusCode() != 200) {
                 // Log the status and the provider's short error message. Never the key or our prompt.
@@ -127,5 +130,19 @@ public class OpenAiLlmClient implements LlmClient {
             log.warn("AI response could not be read: {}", e.getClass().getSimpleName());
             throw new LlmException("The AI response could not be read.");
         }
+    }
+        /** Retries only when the AI service says it is busy or temporarily broken. */
+    private HttpResponse<String> sendWithRetry(HttpRequest request) throws IOException, InterruptedException {
+        HttpResponse<String> response = null;
+        for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+            response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            if (!RETRYABLE.contains(response.statusCode()) || attempt == MAX_ATTEMPTS) {
+                return response;
+            }
+            log.warn("AI service busy (HTTP {}), retrying (attempt {} of {})",
+                    response.statusCode(), attempt + 1, MAX_ATTEMPTS);
+            Thread.sleep(2000L * attempt);   // waits 2 seconds, then 4 seconds
+        }
+        return response;
     }
 }

@@ -186,7 +186,7 @@ public class AiUnderstandingService {
 
     // ------------------------------------------------------------------ injection indicators
 
-    private List<String> detectInjection(List<PageInfo> pages) {
+    public List<String> detectInjection(List<PageInfo> pages) {
         StringBuilder all = new StringBuilder();
         for (PageInfo p : pages) {
             all.append(p.title()).append(' ').append(p.metaDescription()).append(' ').append(p.textSample()).append(' ');
